@@ -1,0 +1,236 @@
+/*
+ * Курсовой проект
+ * Формирование и анализ архива событий инфраструктуры
+ * Вариант 27: Брокер сообщений
+ * Выполнил: Евгений
+ */
+
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <math.h>
+
+#define MAX_EVENTS 1000
+#define ARCHIVE_TIME 60
+#define DUP_WINDOW 10
+#define THRESHOLD 100
+#define ARCHIVE_FILE "archive.txt"
+
+typedef struct {
+    int h;
+    int m;
+    int node;
+    int messages;
+    int lag;
+} Event;
+
+// Объявления функций
+int time_to_minutes(int h, int m);
+int get_time_diff(int h1, int m1, int h2, int m2);
+int is_duplicate(Event e1, Event e2);
+int filter_duplicates(Event* buffer, int count, int* discarded);
+int should_archive(Event first, Event current);
+int search_above_threshold(Event* buffer, int count, int threshold, Event* found);
+int compare_lag_desc(const void* a, const void* b);
+void write_archive(const char* filename, Event* buffer, int count);
+int parse_event(const char* line, Event* event);
+
+
+int main(void) {
+    Event buffer[MAX_EVENTS];
+    int count = 0;
+
+    int total_received = 0;
+    int total_discarded = 0;
+    int total_archived = 0;
+
+    char line[256];
+
+    printf("Введите сообщения (формат: чч:мм node messages lag).\n");
+    printf("Для завершения введите 'q':\n");
+
+    while (fgets(line, sizeof(line), stdin)) {
+        if (line[0] == 'q' || line[0] == 'Q') {
+            break;
+        }
+
+        Event cur;
+
+        if (!parse_event(line, &cur)) {
+            printf("Неверный формат. Используйте: чч:мм node messages lag\n");
+            continue;
+        }
+
+        total_received++;
+
+        // проверяем регламент перед добавлением
+        if (count > 0 && should_archive(buffer[0], cur)) {
+            printf("\n>>> Сработал регламент архивации (прошло 60 минут) <<<\n");
+
+            int discarded = 0;
+            int archive_count = filter_duplicates(buffer, count, &discarded);
+            total_discarded += discarded;
+
+            Event found[MAX_EVENTS];
+            int found_count = search_above_threshold(buffer, archive_count, THRESHOLD, found);
+            printf(">>> Поиск: найдено %d записей с messages > %d\n", found_count, THRESHOLD);
+
+            qsort(buffer, archive_count, sizeof(Event), compare_lag_desc);
+            write_archive(ARCHIVE_FILE, buffer, archive_count);
+            total_archived += archive_count;
+
+            printf(">>> Период обработан: отброшено=%d, записано=%d\n", discarded, archive_count);
+
+            count = 0;
+        }
+
+        if (count < MAX_EVENTS) {
+            buffer[count++] = cur;
+        }
+        else {
+            printf("Ошибка: буфер переполнен!\n");
+        }
+    }
+
+    // финальная архивация
+    if (count > 0) {
+        printf("\n>>> Завершение работы. Архивация остатка буфера <<<\n");
+
+        int discarded = 0;
+        int archive_count = filter_duplicates(buffer, count, &discarded);
+        total_discarded += discarded;
+
+        qsort(buffer, archive_count, sizeof(Event), compare_lag_desc);
+        write_archive(ARCHIVE_FILE, buffer, archive_count);
+        total_archived += archive_count;
+    }
+
+    printf("\n========================================\n");
+    printf("ИТОГОВАЯ СТАТИСТИКА:\n");
+    printf("Всего получено сообщений:      %d\n", total_received);
+    printf("Отброшено как дубликаты:       %d\n", total_discarded);
+    printf("Записано в архивный файл:      %d\n", total_archived);
+    printf("========================================\n");
+
+    return 0;
+}
+
+
+int time_to_minutes(int h, int m) {
+    return h * 60 + m;
+}
+
+int get_time_diff(int h1, int m1, int h2, int m2) {
+    int t1 = time_to_minutes(h1, m1);
+    int t2 = time_to_minutes(h2, m2);
+    int diff = abs(t1 - t2);
+    if (diff > 720) {
+        diff = 1440 - diff;
+    }
+    return diff;
+}
+
+int is_duplicate(Event e1, Event e2) {
+    if (e1.node == e2.node && e1.messages == e2.messages) {
+        if (get_time_diff(e1.h, e1.m, e2.h, e2.m) <= DUP_WINDOW) {
+            return 1;
+        }
+    }
+    return 0;
+}
+
+int filter_duplicates(Event* buffer, int count, int* discarded) {
+    if (count <= 0) {
+        *discarded = 0;
+        return 0;
+    }
+
+    Event* temp = malloc(count * sizeof(Event));
+    if (temp == NULL) {
+        printf("Ошибка выделения памяти!\n");
+        *discarded = 0;
+        return count;
+    }
+
+    int temp_count = 0;
+    *discarded = 0;
+
+    for (int i = 0; i < count; i++) {
+        int is_dup = 0;
+        for (int j = 0; j < temp_count; j++) {
+            if (is_duplicate(buffer[i], temp[j])) {
+                is_dup = 1;
+                break;
+            }
+        }
+        if (!is_dup) {
+            temp[temp_count++] = buffer[i];
+        }
+        else {
+            (*discarded)++;
+        }
+    }
+
+    for (int i = 0; i < temp_count; i++) {
+        buffer[i] = temp[i];
+    }
+    free(temp);
+    return temp_count;
+}
+
+int should_archive(Event first, Event current) {
+    int t1 = time_to_minutes(first.h, first.m);
+    int t2 = time_to_minutes(current.h, current.m);
+    int diff = t2 - t1;
+    if (diff < 0) {
+        diff += 1440;
+    }
+    return diff >= ARCHIVE_TIME;
+}
+
+int search_above_threshold(Event* buffer, int count, int threshold, Event* found) {
+    int found_count = 0;
+    for (int i = 0; i < count; i++) {
+        if (buffer[i].messages > threshold) {
+            found[found_count++] = buffer[i];
+        }
+    }
+    return found_count;
+}
+
+int compare_lag_desc(const void* a, const void* b) {
+    const Event* ea = (const Event*)a;
+    const Event* eb = (const Event*)b;
+    return eb->lag - ea->lag;
+}
+
+void write_archive(const char* filename, Event* buffer, int count) {
+    if (count <= 0) {
+        return;
+    }
+    FILE* file = fopen(filename, "a");
+    if (file == NULL) {
+        printf("Ошибка открытия файла '%s' для записи!\n", filename);
+        return;
+    }
+    for (int i = 0; i < count; i++) {
+        fprintf(file, "%02d:%02d %d %d %d\n",
+            buffer[i].h, buffer[i].m,
+            buffer[i].node, buffer[i].messages, buffer[i].lag);
+    }
+    fclose(file);
+}
+
+int parse_event(const char* line, Event* event) {
+    int parsed = sscanf(line, "%d:%d %d %d %d",
+        &event->h, &event->m,
+        &event->node, &event->messages, &event->lag);
+    if (parsed != 5) {
+        return 0;
+    }
+    if (event->h < 0 || event->h > 23 ||
+        event->m < 0 || event->m > 59) {
+        return 0;
+    }
+    return 1;
+}
