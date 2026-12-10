@@ -201,7 +201,13 @@ int search_above_threshold(Event* buffer, int count, int threshold, Event* found
 int compare_lag_desc(const void* a, const void* b) {
     const Event* ea = (const Event*)a;
     const Event* eb = (const Event*)b;
-    return eb->lag - ea->lag;
+    if (ea->lag > eb->lag) {
+        return -1;
+    }
+    if (ea->lag < eb->lag) {
+        return 1;
+    }
+    return 0;
 }
 
 void write_archive(const char* filename, Event* buffer, int count) {
