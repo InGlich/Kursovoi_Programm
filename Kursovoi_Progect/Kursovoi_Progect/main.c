@@ -8,6 +8,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <locale.h>
 #include <math.h>
 
 #define MAX_EVENTS 1000
@@ -38,6 +39,7 @@ int parse_event(const char* line, Event* event);
 
 int main(void) {
     Event buffer[MAX_EVENTS];
+    setlocale(LC_ALL, "RUS");
     int count = 0;
 
     int total_received = 0;
